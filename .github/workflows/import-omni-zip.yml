@@ -22,15 +22,18 @@ jobs:
         run: |
           set -euo pipefail
           archive="omni-browser-hls-fixed-source.zip"
-          test -f "$archive"
-          unzip -q "$archive" -d /tmp/omni-import
-          source_dir="/tmp/omni-import/omni-browser-main"
-          test -d "$source_dir"
-          # Keep this repository's workflow files: the Actions token cannot
-          # update .github/workflows without the separate workflows permission.
-          rsync -a --delete --exclude='.git' --exclude='.github/workflows/' "$source_dir/" ./
-          rm -f "$archive"
-          git status --short
+          if [ -f "$archive" ]; then
+            unzip -q "$archive" -d /tmp/omni-import
+            source_dir="/tmp/omni-import/omni-browser-main"
+            test -d "$source_dir"
+            # Keep this repository's workflow files: the Actions token cannot
+            # update .github/workflows without the separate workflows permission.
+            rsync -a --delete --exclude='.git' --exclude='.github/workflows/' "$source_dir/" ./
+            rm -f "$archive"
+            git status --short
+          else
+            echo "Source archive already imported; continuing with the APK build."
+          fi
 
       - name: Commit imported source to main
         run: |
