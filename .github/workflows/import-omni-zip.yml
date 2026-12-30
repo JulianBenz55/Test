@@ -1,4 +1,4 @@
-name: Import Omni Browser ZIP and build APK
+name: Import Omni Browser ZIP and build installable APK
 
 on:
   push:
@@ -56,40 +56,23 @@ jobs:
       - name: Make Gradle wrapper executable
         run: chmod +x gradlew
 
-      - name: Configure release signing
-        env:
-          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEYSTORE_ALIAS: ${{ secrets.KEYSTORE_ALIAS }}
-          KEYSTORE_ALIAS_PASSWORD: ${{ secrets.KEYSTORE_ALIAS_PASSWORD }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          for name in RELEASE_KEYSTORE_BASE64 KEYSTORE_PASSWORD KEYSTORE_ALIAS KEYSTORE_ALIAS_PASSWORD; do
-            if [ -z "${!name:-}" ]; then
-              echo "::error::Required Actions secret $name is missing."
-              exit 1
-            fi
-          done
-          printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 --decode > release-new.keystore
-          test -s release-new.keystore
-          chmod 600 release-new.keystore
-
-      - name: Build universal release APK
-        run: ./gradlew assembleUniversalRelease --no-daemon --stacktrace
+      # The Android Gradle Plugin signs debug variants automatically with its
+      # generated debug keystore. No repository secrets or private key are needed.
+      - name: Build universal debug APK (automatically signed)
+        run: ./gradlew assembleUniversalDebug --no-daemon --stacktrace
 
       - name: Verify APK signature
         shell: bash
         run: |
           set -euo pipefail
-          apk="$(find app/build/outputs/apk/universal/release -maxdepth 1 -name '*.apk' -print -quit)"
+          apk="$(find app/build/outputs/apk/universal/debug -maxdepth 1 -name '*.apk' -print -quit)"
           test -n "$apk"
           apksigner verify --verbose "$apk"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: omni-browser-hls-fixed-universal-apk
-          path: app/build/outputs/apk/universal/release/*.apk
+          name: omni-browser-hls-fixed-universal-debug-apk
+          path: app/build/outputs/apk/universal/debug/*.apk
           if-no-files-found: error
           retention-days: 14
