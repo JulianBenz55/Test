@@ -26,7 +26,10 @@ jobs:
           unzip -q "$archive" -d /tmp/omni-import
           source_dir="/tmp/omni-import/omni-browser-main"
           test -d "$source_dir"
-          rsync -a --delete --exclude='.git' "$source_dir/" ./
+          # Preserve this repository's existing Actions workflows. The
+          # default GITHUB_TOKEN cannot modify workflow files without the
+          # separate workflows permission.
+          rsync -a --delete --exclude='.git' --exclude='.github/workflows/' "$source_dir/" ./
           rm -f "$archive"
           git status --short
 
