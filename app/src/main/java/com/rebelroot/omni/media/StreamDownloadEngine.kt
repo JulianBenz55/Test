@@ -1574,7 +1574,7 @@ class StreamDownloadEngine(
                 if (!finalSuccess) {
                     if (!isActive) return@withContext
                     progressFlow.value = DownloadProgress.Muxing(context.getString(R.string.download_progress_converting_hls_mp4))
-                    finalSuccess = remuxTsToMp4(tempStitchedTs, finalOutFile)
+                    finalSuccess = remuxTsSegmentsToMp4(segments, finalOutFile)
                 }
 
                 if (finalSuccess) {
@@ -2086,6 +2086,142 @@ class StreamDownloadEngine(
         
         return variants.distinctBy { it.second }.sortedByDescending { 
             it.second.replace(Regex("[^0-9]"), "").toIntOrNull() ?: 0 
+        }
+    }
+
+    /**
+     * Remuxes HLS segments independently instead of feeding a multi-hour
+     * concatenated TS stream to one extractor. Twitch VOD playlists can contain
+     * discontinuities and timestamp resets; a single extractor may then build
+     * a seek table while producing an unusable playback timeline.
+     */
+    private fun remuxTsSegmentsToMp4(segmentFiles: List<File>, outputFile: File): Boolean {
+        var muxer: android.media.MediaMuxer? = null
+        var muxerStarted = false
+        val timestampNormalizers = HashMap<Int, MediaTimestampNormalizer>()
+        val destinationTracksByMime = LinkedHashMap<String, MutableList<Int>>()
+        var samplesWritten = 0L
+
+        try {
+            val firstSegment = segmentFiles.firstOrNull { it.exists() && it.length() > 0L }
+                ?: return false
+            val firstExtractor = android.media.MediaExtractor()
+            try {
+                firstExtractor.setDataSource(firstSegment.absolutePath)
+                muxer = android.media.MediaMuxer(
+                    outputFile.absolutePath,
+                    android.media.MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
+                )
+
+                for (i in 0 until firstExtractor.trackCount) {
+                    val format = firstExtractor.getTrackFormat(i)
+                    val mime = format.getString(android.media.MediaFormat.KEY_MIME) ?: continue
+                    if (!mime.startsWith("video/") && !mime.startsWith("audio/")) continue
+
+                    val destinationTrack = muxer.addTrack(format)
+                    destinationTracksByMime.getOrPut(mime) { mutableListOf() }.add(destinationTrack)
+                    val fallbackDurationUs = if (mime.startsWith("audio/")) {
+                        val sampleRate = runCatching {
+                            format.getInteger(android.media.MediaFormat.KEY_SAMPLE_RATE)
+                        }.getOrNull()?.takeIf { it > 0 }
+                        sampleRate?.let { 1_024_000_000L / it } ?: 21_333L
+                    } else {
+                        val frameRate = runCatching {
+                            format.getInteger(android.media.MediaFormat.KEY_FRAME_RATE)
+                        }.getOrNull()?.takeIf { it in 1..240 }
+                        frameRate?.let { 1_000_000L / it } ?: 33_333L
+                    }
+                    timestampNormalizers[destinationTrack] =
+                        MediaTimestampNormalizer(fallbackDurationUs)
+                }
+            } finally {
+                firstExtractor.release()
+            }
+
+            if (destinationTracksByMime.isEmpty()) {
+                Log.e("DownloadEngine", "No audio or video tracks found in the first HLS segment.")
+                return false
+            }
+
+            muxer.start()
+            muxerStarted = true
+            val buffer = java.nio.ByteBuffer.allocate(8 * 1024 * 1024)
+            val bufferInfo = android.media.MediaCodec.BufferInfo()
+
+            segmentFiles.forEachIndexed { segmentIndex, segmentFile ->
+                if (!segmentFile.exists() || segmentFile.length() <= 0L) {
+                    throw java.io.IOException("HLS segment $segmentIndex is missing or empty")
+                }
+
+                val extractor = android.media.MediaExtractor()
+                try {
+                    extractor.setDataSource(segmentFile.absolutePath)
+                    val mimeOccurrences = HashMap<String, Int>()
+                    val trackMap = HashMap<Int, Int>()
+
+                    for (sourceTrack in 0 until extractor.trackCount) {
+                        val format = extractor.getTrackFormat(sourceTrack)
+                        val mime = format.getString(android.media.MediaFormat.KEY_MIME) ?: continue
+                        val destinations = destinationTracksByMime[mime] ?: continue
+                        val occurrence = mimeOccurrences.getOrDefault(mime, 0)
+                        mimeOccurrences[mime] = occurrence + 1
+                        val destinationTrack = destinations.getOrNull(occurrence) ?: continue
+                        extractor.selectTrack(sourceTrack)
+                        trackMap[sourceTrack] = destinationTrack
+                    }
+
+                    while (true) {
+                        val sourceTrack = extractor.sampleTrackIndex
+                        if (sourceTrack < 0) break
+
+                        val destinationTrack = trackMap[sourceTrack]
+                        if (destinationTrack != null) {
+                            buffer.clear()
+                            val sampleSize = extractor.readSampleData(buffer, 0)
+                            if (sampleSize < 0) break
+                            bufferInfo.offset = 0
+                            bufferInfo.size = sampleSize
+                            bufferInfo.presentationTimeUs =
+                                timestampNormalizers.getValue(destinationTrack)
+                                    .normalize(extractor.sampleTime)
+                            bufferInfo.flags = extractor.sampleFlags
+                            muxer.writeSampleData(destinationTrack, buffer, bufferInfo)
+                            samplesWritten++
+                        }
+                        extractor.advance()
+                    }
+                } finally {
+                    extractor.release()
+                }
+
+                if (segmentIndex % 100 == 0) {
+                    Log.i(
+                        "DownloadEngine",
+                        "Remuxed HLS segment ${segmentIndex + 1}/${segmentFiles.size}"
+                    )
+                }
+            }
+
+            if (samplesWritten == 0L) {
+                Log.e("DownloadEngine", "No media samples were written while remuxing HLS segments.")
+                return false
+            }
+
+            muxer.stop()
+            muxerStarted = false
+            Log.i(
+                "DownloadEngine",
+                "Successfully remuxed ${segmentFiles.size} HLS segments ($samplesWritten samples) into MP4."
+            )
+            return true
+        } catch (e: Exception) {
+            Log.e("DownloadEngine", "Segment-by-segment HLS remuxing failed", e)
+            return false
+        } finally {
+            if (muxerStarted) {
+                runCatching { muxer?.stop() }
+            }
+            runCatching { muxer?.release() }
         }
     }
 
