@@ -41,16 +41,19 @@ const MEDIA_CONTENT_TYPES = [
 ];
 
 // Track reported URLs to avoid duplicates
-const reportedUrls = new Set();
+const reportedUrlsByTab = new Map(); // tabId -> Set of URLs; never suppress another tab/page
 const tabMediaMap = new Map(); // tabId -> Set of JSON-serialized media objects
 
 // Clean up tab cache when tabs are closed or navigated
 chrome.tabs.onRemoved.addListener((tabId) => {
     tabMediaMap.delete(tabId);
+    reportedUrlsByTab.delete(tabId);
 });
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
     if (changeInfo.status === 'loading') {
         tabMediaMap.delete(tabId);
+        // A URL can legitimately be requested again on a later navigation.
+        reportedUrlsByTab.delete(tabId);
     }
 });
 
@@ -97,9 +100,14 @@ function isMediaUrl(url) {
 }
 
 function reportToNative(url, mimeType, tabId, sizeBytes) {
+    const dedupeTabId = (tabId !== undefined && tabId !== null) ? tabId : -1;
+    if (!reportedUrlsByTab.has(dedupeTabId)) {
+        reportedUrlsByTab.set(dedupeTabId, new Set());
+    }
+    const reportedUrls = reportedUrlsByTab.get(dedupeTabId);
     if (reportedUrls.has(url)) return;
     reportedUrls.add(url);
-    
+
     if (reportedUrls.size > 500) {
         const first = reportedUrls.values().next().value;
         reportedUrls.delete(first);
