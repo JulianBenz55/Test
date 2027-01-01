@@ -332,6 +332,11 @@ fun BrowserScreen(
     var showDownloadSheet by remember { mutableStateOf(false) }
     val showSnifferSettingsDialogState = remember { mutableStateOf(false) }
     var isAlohaBannerDismissed by remember { mutableStateOf(false) }
+    // Dismissal applies only to the current page. A new navigation must be able
+    // to surface the media banner again, even when the previous page was dismissed.
+    LaunchedEffect(viewModel.currentUrl) {
+        isAlohaBannerDismissed = false
+    }
     val nonDrmMedia = remember(detectedMedia) { detectedMedia.filter { !it.isDrmProtected } }
     val showAlohaBanner = nonDrmMedia.isNotEmpty() && !isAlohaBannerDismissed && !showHomeScreen && !viewModel.isReaderModeActive && !viewModel.isFullscreen && viewModel.isMediaGrabberEnabled && !viewModel.isUrlBlockedByMediaSniffer(viewModel.currentUrl)
     var isScrollNavBarVisible by remember { mutableStateOf(true) }
